@@ -39,8 +39,8 @@
         <Button android:id="@+id/power"  android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Power" />
     </LinearLayout>
 
-    <ImageView
-        android:id="@+id/screen"
+    <FrameLayout
+        android:id="@+id/surfaceContainer"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"

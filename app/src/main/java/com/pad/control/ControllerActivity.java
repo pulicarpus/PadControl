@@ -1,37 +1,51 @@
 package com.pad.control;
 
 import android.app.Activity;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.Matrix;
+import android.content.Context;
+import android.media.MediaCodec;
+import android.media.MediaFormat;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.ImageView;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.ByteBuffer;
 
 /**
- * Runs on the Redmi Pad. Connects to the Host (Redmi Note 7) over WiFi,
- * shows its screen (polled screenshots) and forwards touches/keys.
+ * PadControl v2 client (runs on the Redmi Pad).
+ *
+ * Video: connects to RN7:1717, reads the "VIDEO w h W H" header, then decodes
+ * the raw H.264 stream with MediaCodec straight onto a SurfaceView (hardware
+ * decode -> real-time, scrcpy-like smoothness).
+ * Control: connects to RN7:1718 and sends "tap/swipe/key" text commands.
  */
 public class ControllerActivity extends Activity {
 
     private EditText ipField;
-    private ImageView screen;
-    private volatile String base;        // http://ip:1717
-    private volatile boolean streaming = false;
-    private Thread frameThread;
-    private volatile int devW = 0, devH = 0;   // real device resolution
-    private volatile Bitmap lastBmp;           // last frame (scaled)
+    private AspectSurfaceView video;
+    private FrameLayout container;
 
-    // gesture state (in device pixel coords)
+    private volatile String host;
+    private volatile boolean running = false;
+
+    private volatile int devW = 1080, devH = 2340, vidW = 720, vidH = 1560;
+
+    private Socket ctrlSock;
+    private volatile OutputStream ctrlOut;
+
     private int downX, downY;
     private long downT;
 
@@ -41,118 +55,249 @@ public class ControllerActivity extends Activity {
         setContentView(R.layout.activity_controller);
 
         ipField = findViewById(R.id.ip);
-        screen = findViewById(R.id.screen);
-        screen.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        container = findViewById(R.id.surfaceContainer);
+
+        video = new AspectSurfaceView(this);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        lp.gravity = Gravity.CENTER;
+        video.setLayoutParams(lp);
+        container.addView(video);
 
         ((Button) findViewById(R.id.connect)).setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { connect(ipField.getText().toString().trim()); }
+            public void onClick(View v) { host = ipField.getText().toString().trim(); startAll(); }
         });
-
         ((Button) findViewById(R.id.back)).setOnClickListener(keyClick(4));
         ((Button) findViewById(R.id.home)).setOnClickListener(keyClick(3));
         ((Button) findViewById(R.id.recent)).setOnClickListener(keyClick(187));
         ((Button) findViewById(R.id.power)).setOnClickListener(keyClick(26));
 
-        screen.setOnTouchListener(new View.OnTouchListener() {
-            public boolean onTouch(View v, MotionEvent e) {
-                int[] d = toDevice(e.getX(), e.getY());
-                switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downX = d[0]; downY = d[1]; downT = System.currentTimeMillis();
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                        int dist = Math.abs(d[0] - downX) + Math.abs(d[1] - downY);
-                        long dt = System.currentTimeMillis() - downT;
-                        if (dist < 15) send("/tap?x=" + d[0] + "&y=" + d[1]);
-                        else send("/swipe?x1=" + downX + "&y1=" + downY + "&x2=" + d[0] + "&y2=" + d[1]
-                                + "&ms=" + Math.max(50, Math.min((int) dt, 600)));
-                        return true;
-                }
-                return true;
-            }
+        video.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) { return onVideoTouch(v, e); }
         });
     }
 
     private View.OnClickListener keyClick(final int code) {
-        return new View.OnClickListener() { public void onClick(View v) { send("/key?code=" + code); } };
+        return new View.OnClickListener() { public void onClick(View v) { sendCtrl("key " + code); } };
     }
 
-    // map a touch on the ImageView back to source-bitmap (= device) pixels
-    private int[] toDevice(float vx, float vy) {
-        float[] pts = {vx, vy};
-        Matrix inv = new Matrix();
-        screen.getImageMatrix().invert(inv);
-        inv.mapPoints(pts);                 // -> coords in the (scaled) bitmap space
-        Bitmap b = lastBmp;
-        if (b != null && devW > 0 && b.getWidth() > 0) {
-            float sx = (float) devW / b.getWidth();
-            float sy = (float) devH / b.getHeight();
-            return new int[]{(int) (pts[0] * sx), (int) (pts[1] * sy)};
+    private void startAll() {
+        if (host == null || host.isEmpty()) { toast("Isi IP dulu"); return; }
+        running = false;
+        try { Thread.sleep(120); } catch (Exception e) {}
+        running = true;
+        new Thread(new Runnable() { public void run() { ctrlConnect(); } }).start();
+        new Thread(new Runnable() { public void run() { videoLoop(); } }).start();
+        toast("Menyambung ke " + host);
+    }
+
+    // ------------------------------------------------------------- CONTROL
+    private void ctrlConnect() {
+        try {
+            if (ctrlSock != null) try { ctrlSock.close(); } catch (Exception e) {}
+            Socket s = new Socket();
+            s.connect(new InetSocketAddress(host, 1718), 4000);
+            s.setTcpNoDelay(true);
+            ctrlSock = s;
+            ctrlOut = s.getOutputStream();
+            toast("Kontrol tersambung");
+        } catch (Exception e) {
+            toast("Kontrol gagal: " + e.getMessage());
         }
-        return new int[]{(int) pts[0], (int) pts[1]};
     }
 
-    private void connect(String ip) {
-        if (ip.isEmpty()) { toast("Isi IP dulu"); return; }
-        base = "http://" + ip + ":1717";
-        streaming = true;
-        // fetch real device resolution for correct touch mapping
+    private void sendCtrl(final String line) {
         new Thread(new Runnable() { public void run() {
+            OutputStream o = ctrlOut;
+            if (o == null) return;
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(base + "/info").openConnection();
-                c.setConnectTimeout(3000); c.setReadTimeout(3000);
-                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream()));
-                String line = r.readLine(); r.close(); c.disconnect();
-                if (line != null && line.contains(",")) {
-                    String[] wh = line.trim().split(",");
-                    devW = Integer.parseInt(wh[0].trim());
-                    devH = Integer.parseInt(wh[1].trim());
-                }
+                synchronized (o) { o.write((line + "\n").getBytes()); o.flush(); }
             } catch (Exception e) {}
         }}).start();
-        if (frameThread == null) {
-            frameThread = new Thread(new Runnable() { public void run() { loop(); } });
-            frameThread.start();
-        }
-        toast("Menyambung ke " + base);
     }
 
-    private void loop() {
-        while (streaming) {
+    // --------------------------------------------------------------- VIDEO
+    private void videoLoop() {
+        while (running) {
+            Socket s = null;
             try {
-                final Bitmap bmp = fetchBitmap(base + "/cap?t=" + System.currentTimeMillis());
-                if (bmp != null) { lastBmp = bmp; runOnUiThread(new Runnable() { public void run() { screen.setImageBitmap(bmp); } }); }
+                s = new Socket();
+                s.connect(new InetSocketAddress(host, 1717), 4000);
+                s.setTcpNoDelay(true);
+                InputStream in = new BufferedInputStream(s.getInputStream(), 1 << 16);
+                String hdr = readLine(in);
+                parseHeader(hdr);
+                final float ratio = (float) vidW / vidH;
+                runOnUiThread(new Runnable() { public void run() { video.setRatio(ratio); } });
+                Surface surf = awaitSurface();
+                if (surf == null) { closeQuiet(s); continue; }
+                decode(in, surf);
             } catch (Exception e) {
-                try { Thread.sleep(400); } catch (Exception ex) {}
+                toast("Video: " + e.getMessage());
+            } finally {
+                closeQuiet(s);
             }
+            if (running) { try { Thread.sleep(600); } catch (Exception e) {} }
         }
     }
 
-    private Bitmap fetchBitmap(String url) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(3000); c.setReadTimeout(4000);
-        InputStream is = c.getInputStream();
+    private Surface awaitSurface() {
+        for (int i = 0; i < 120 && running; i++) {
+            Surface s = video.getHolder().getSurface();
+            if (s != null && s.isValid()) return s;
+            try { Thread.sleep(50); } catch (Exception e) {}
+        }
+        return null;
+    }
+
+    private void decode(InputStream in, Surface surf) throws Exception {
+        MediaCodec codec = MediaCodec.createDecoderByType("video/avc");
+        MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", vidW, vidH);
+        codec.configure(fmt, surf, null, 0);
+        codec.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        NalReader nr = new NalReader(in);
+        long pts = 0;
+        byte[] nal;
+        try {
+            while (running && (nal = nr.next()) != null) {
+                int ii = -1;
+                while (running && (ii = codec.dequeueInputBuffer(10000)) < 0) {
+                    drain(codec, info);
+                }
+                if (!running || ii < 0) break;
+                ByteBuffer ib = codec.getInputBuffer(ii);
+                ib.clear();
+                ib.put(nal);
+                codec.queueInputBuffer(ii, 0, nal.length, pts, 0);
+                pts += 33333;
+                drain(codec, info);
+            }
+        } finally {
+            try { codec.stop(); } catch (Exception e) {}
+            try { codec.release(); } catch (Exception e) {}
+        }
+    }
+
+    private void drain(MediaCodec codec, MediaCodec.BufferInfo info) {
+        int oi;
+        while ((oi = codec.dequeueOutputBuffer(info, 0)) >= 0) {
+            codec.releaseOutputBuffer(oi, true);  // render to surface
+        }
+    }
+
+    // --------------------------------------------------------- TOUCH MAPPING
+    private boolean onVideoTouch(View v, MotionEvent e) {
+        int vw = v.getWidth(), vh = v.getHeight();
+        if (vw <= 0 || vh <= 0) return true;
+        int x = (int) (e.getX() / vw * devW);
+        int y = (int) (e.getY() / vh * devH);
+        x = Math.max(0, Math.min(devW - 1, x));
+        y = Math.max(0, Math.min(devH - 1, y));
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = x; downY = y; downT = System.currentTimeMillis();
+                break;
+            case MotionEvent.ACTION_UP:
+                int dist = Math.abs(x - downX) + Math.abs(y - downY);
+                long dt = System.currentTimeMillis() - downT;
+                if (dist < 15) sendCtrl("tap " + x + " " + y);
+                else sendCtrl("swipe " + downX + " " + downY + " " + x + " " + y
+                        + " " + Math.max(50, Math.min((int) dt, 800)));
+                break;
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------- HELPERS
+    private void parseHeader(String hdr) {
+        try {
+            String[] a = hdr.trim().split("\\s+");
+            if (a.length >= 5 && a[0].equals("VIDEO")) {
+                vidW = Integer.parseInt(a[1]); vidH = Integer.parseInt(a[2]);
+                devW = Integer.parseInt(a[3]); devH = Integer.parseInt(a[4]);
+            }
+        } catch (Exception e) {}
+    }
+
+    private String readLine(InputStream in) throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] buf = new byte[65536]; int n;
-        while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
-        is.close(); c.disconnect();
-        byte[] data = bos.toByteArray();
-        return BitmapFactory.decodeByteArray(data, 0, data.length);
+        int c;
+        while ((c = in.read()) >= 0) { if (c == '\n') break; bos.write(c); }
+        return bos.toString("UTF-8");
     }
 
-    private void send(final String path) {
-        if (base == null) return;
-        new Thread(new Runnable() { public void run() {
-            try {
-                HttpURLConnection c = (HttpURLConnection) new URL(base + path).openConnection();
-                c.setConnectTimeout(2000); c.setReadTimeout(2000);
-                c.getInputStream().close(); c.disconnect();
-            } catch (Exception e) {}
-        }}).start();
-    }
+    private void closeQuiet(Socket s) { if (s != null) try { s.close(); } catch (Exception e) {} }
 
-    private void toast(final String s) { runOnUiThread(new Runnable() { public void run() { Toast.makeText(ControllerActivity.this, s, Toast.LENGTH_SHORT).show(); } }); }
+    private void toast(final String s) {
+        runOnUiThread(new Runnable() { public void run() {
+            Toast.makeText(ControllerActivity.this, s, Toast.LENGTH_SHORT).show();
+        }});
+    }
 
     @Override
-    protected void onDestroy() { streaming = false; super.onDestroy(); }
+    protected void onDestroy() {
+        running = false;
+        closeQuiet(ctrlSock);
+        super.onDestroy();
+    }
+
+    // ------------------------------------------------- aspect-correct surface
+    static class AspectSurfaceView extends SurfaceView {
+        private float ratio = 0f; // width / height
+        AspectSurfaceView(Context c) { super(c); }
+        void setRatio(float r) { ratio = r; requestLayout(); }
+        @Override protected void onMeasure(int wSpec, int hSpec) {
+            int w = MeasureSpec.getSize(wSpec), h = MeasureSpec.getSize(hSpec);
+            if (ratio > 0 && w > 0 && h > 0) {
+                if ((float) w / h > ratio) w = (int) (h * ratio);
+                else h = (int) (w / ratio);
+            }
+            setMeasuredDimension(w, h);
+        }
+    }
+
+    // ----------------------------------------------- Annex-B H.264 NAL reader
+    static class NalReader {
+        private final InputStream in;
+        private byte[] buf = new byte[1 << 16];
+        private int size = 0;
+        private boolean eof = false;
+
+        NalReader(InputStream in) { this.in = in; }
+
+        /** Returns the next NAL unit (including its start code), or null at EOF. */
+        byte[] next() throws Exception {
+            int start = findStart(0);
+            while (start < 0 && !eof) { fill(); start = findStart(0); }
+            if (start < 0) return null;
+            int next = findStart(start + 3);
+            while (next < 0 && !eof) { fill(); next = findStart(start + 3); }
+            int end = (next < 0) ? size : next;
+            byte[] out = new byte[end - start];
+            System.arraycopy(buf, start, out, 0, end - start);
+            System.arraycopy(buf, end, buf, 0, size - end);
+            size -= end;
+            return out;
+        }
+
+        private int findStart(int from) {
+            for (int j = Math.max(0, from); j + 2 < size; j++) {
+                if (buf[j] == 0 && buf[j + 1] == 0 && buf[j + 2] == 1) return j;
+            }
+            return -1;
+        }
+
+        private void fill() throws Exception {
+            if (eof) return;
+            if (size == buf.length) {
+                byte[] nb = new byte[buf.length * 2];
+                System.arraycopy(buf, 0, nb, 0, size);
+                buf = nb;
+            }
+            int n = in.read(buf, size, buf.length - size);
+            if (n < 0) { eof = true; return; }
+            size += n;
+        }
+    }
 }
