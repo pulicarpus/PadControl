@@ -2,9 +2,12 @@ package com.pad.control;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -37,6 +40,9 @@ public class ControllerActivity extends Activity {
     private EditText ipField;
     private AspectSurfaceView video;
     private FrameLayout container;
+    private View topBar, navBar;
+    private Button exitFsBtn;
+    private boolean fullscreen = false;
 
     private volatile String host;
     private volatile boolean running = false;
@@ -73,9 +79,64 @@ public class ControllerActivity extends Activity {
         ((Button) findViewById(R.id.recent)).setOnClickListener(keyClick(187));
         ((Button) findViewById(R.id.power)).setOnClickListener(keyClick(26));
 
+        ((Button) findViewById(R.id.wifi)).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openWifiPanel(); }
+        });
+        ((Button) findViewById(R.id.full)).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { toggleFullscreen(); }
+        });
+
+        topBar = findViewById(R.id.topBar);
+        navBar = findViewById(R.id.navBar);
+
+        // small floating button to leave fullscreen (overlaid on the video)
+        exitFsBtn = new Button(this);
+        exitFsBtn.setText("✕"); // ✕
+        exitFsBtn.setAlpha(0.45f);
+        exitFsBtn.setVisibility(View.GONE);
+        FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        elp.gravity = Gravity.TOP | Gravity.END;
+        exitFsBtn.setLayoutParams(elp);
+        exitFsBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { toggleFullscreen(); }
+        });
+        container.addView(exitFsBtn);
+
         video.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent e) { return onVideoTouch(v, e); }
         });
+    }
+
+    private void openWifiPanel() {
+        // open the system Wi-Fi picker overlay so the user can scan & join "Redmi Note 7"
+        try {
+            Intent i = (Build.VERSION.SDK_INT >= 29)
+                    ? new Intent(Settings.Panel.ACTION_WIFI)
+                    : new Intent(Settings.ACTION_WIFI_SETTINGS);
+            startActivity(i);
+        } catch (Exception e) {
+            try { startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)); } catch (Exception e2) {}
+        }
+    }
+
+    private void toggleFullscreen() {
+        fullscreen = !fullscreen;
+        topBar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
+        navBar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
+        exitFsBtn.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
+        View d = getWindow().getDecorView();
+        if (fullscreen) {
+            d.setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                  | View.SYSTEM_UI_FLAG_FULLSCREEN
+                  | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                  | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                  | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                  | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        } else {
+            d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        }
     }
 
     private View.OnClickListener keyClick(final int code) {

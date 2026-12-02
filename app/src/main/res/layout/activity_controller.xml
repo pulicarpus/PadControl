@@ -6,6 +6,7 @@
     android:background="#111111">
 
     <LinearLayout
+        android:id="@+id/topBar"
         android:orientation="horizontal"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -16,7 +17,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:hint="IP Redmi Note 7 (mis. 192.168.1.50)"
+            android:hint="IP (mis. 192.168.43.1)"
+            android:text="192.168.43.1"
             android:textColor="#ffffff"
             android:textColorHint="#888888"
             android:inputType="text" />
@@ -26,9 +28,16 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="Connect" />
+
+        <Button
+            android:id="@+id/wifi"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="WiFi" />
     </LinearLayout>
 
     <LinearLayout
+        android:id="@+id/navBar"
         android:orientation="horizontal"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -37,6 +46,7 @@
         <Button android:id="@+id/home"   android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Home" />
         <Button android:id="@+id/recent" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Recent" />
         <Button android:id="@+id/power"  android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Power" />
+        <Button android:id="@+id/full"   android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Full" />
     </LinearLayout>
 
     <FrameLayout
