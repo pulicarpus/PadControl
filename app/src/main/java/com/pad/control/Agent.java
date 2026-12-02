@@ -73,14 +73,20 @@ public class Agent {
 
         // Optional: turn RN7 itself into the hotspot (fixed IP 192.168.43.1 + SIM internet).
         // Triggered only with the "hotspot" arg so normal mirror mode is never affected.
-        boolean hotspot = false;
+        boolean hotspot = false, usb = false;
         String apSsid = "PadControl", apPass = "padcontrol";
         for (int i = 0; i < args.length; i++) {
             if (args[i].equals("hotspot")) hotspot = true;
+            else if (args[i].equals("usb")) usb = true;
             else if (args[i].startsWith("ssid=")) apSsid = args[i].substring(5);
             else if (args[i].startsWith("pass=")) apPass = args[i].substring(5);
         }
-        if (hotspot) {
+        // "usb" wins: start USB tethering and leave Wi-Fi free (so RN7 stays on home Wi-Fi).
+        if (usb) {
+            System.out.println("starting usb tethering");
+            startUsbTethering();
+            try { Thread.sleep(1500); } catch (Exception e) {}
+        } else if (hotspot) {
             System.out.println("starting hotspot ssid=" + apSsid);
             startHotspot(apSsid, apPass);
             try { Thread.sleep(1500); } catch (Exception e) {}
@@ -443,6 +449,34 @@ public class Agent {
             System.out.println("startTethering invoked");
         } catch (Throwable t) {
             System.out.println("startTethering fail: " + t);
+        }
+    }
+
+    /** Start USB tethering (RN7 = USB device, Pad = OTG host). Gateway becomes
+     *  192.168.42.1. Leaves Wi-Fi untouched so RN7 stays a client on home Wi-Fi. */
+    static void startUsbTethering() {
+        try { Runtime.getRuntime().exec(new String[]{"svc", "data", "enable"}); } catch (Throwable t) {}
+        try {
+            Object cb = Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class).invoke(null, "connectivity");
+            Object icm = Class.forName("android.net.IConnectivityManager$Stub")
+                    .getMethod("asInterface", android.os.IBinder.class).invoke(null, cb);
+            android.os.ResultReceiver rr = new android.os.ResultReceiver(null) {
+                protected void onReceiveResult(int code, android.os.Bundle data) {
+                    System.out.println("usb tether result=" + code);
+                }
+            };
+            Class<?> ic = Class.forName("android.net.IConnectivityManager");
+            try {
+                ic.getMethod("startTethering", int.class, android.os.ResultReceiver.class, boolean.class, String.class)
+                        .invoke(icm, 1, rr, false, "com.pad.control"); // 1 = TETHERING_USB
+            } catch (NoSuchMethodException e) {
+                ic.getMethod("startTethering", int.class, android.os.ResultReceiver.class, boolean.class, String.class, String.class)
+                        .invoke(icm, 1, rr, false, "com.pad.control", null);
+            }
+            System.out.println("startTethering(USB) invoked");
+        } catch (Throwable t) {
+            System.out.println("startUsbTethering fail: " + t);
         }
     }
 
