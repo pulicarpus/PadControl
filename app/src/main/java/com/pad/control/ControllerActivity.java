@@ -153,6 +153,12 @@ public class ControllerActivity extends Activity {
     private void decode(InputStream in, Surface surf) throws Exception {
         MediaCodec codec = MediaCodec.createDecoderByType("video/avc");
         MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", vidW, vidH);
+        // low-latency decode: don't buffer/reorder frames, run at realtime priority
+        try { fmt.setInteger(MediaFormat.KEY_PRIORITY, 0); } catch (Throwable t) {}
+        try { fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, 240); } catch (Throwable t) {}
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try { fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1); } catch (Throwable t) {}
+        }
         codec.configure(fmt, surf, null, 0);
         codec.start();
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();

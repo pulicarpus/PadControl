@@ -36,7 +36,7 @@ public class Agent {
 
     static int W = 1080, H = 2340;     // real device resolution
     static int VW = 720,  VH = 1560;   // encoded (downscaled) video resolution
-    static int BITRATE = 6000000;      // 6 Mbps - plenty on LAN, light to encode
+    static int BITRATE = 4000000;      // 4 Mbps - plenty on LAN at 540p, light to encode
     static int VIDEO_PORT = 1717;
     static int CTRL_PORT  = 1718;
 
@@ -62,7 +62,7 @@ public class Agent {
     }
 
     static void computeVideoSize() {
-        int tw = 720;
+        int tw = 540;   // lower res = faster encode on weak SoC + far less bandwidth = smoother
         if (W <= tw) { VW = W; VH = H; }
         else { VW = tw; VH = (int) ((long) H * tw / W); }
         VW -= VW % 2;
