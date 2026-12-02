@@ -71,6 +71,21 @@ public class Agent {
         readDisplaySize();
         computeVideoSize();
 
+        // Optional: turn RN7 itself into the hotspot (fixed IP 192.168.43.1 + SIM internet).
+        // Triggered only with the "hotspot" arg so normal mirror mode is never affected.
+        boolean hotspot = false;
+        String apSsid = "PadControl", apPass = "padcontrol";
+        for (int i = 0; i < args.length; i++) {
+            if (args[i].equals("hotspot")) hotspot = true;
+            else if (args[i].startsWith("ssid=")) apSsid = args[i].substring(5);
+            else if (args[i].startsWith("pass=")) apPass = args[i].substring(5);
+        }
+        if (hotspot) {
+            System.out.println("starting hotspot ssid=" + apSsid);
+            startHotspot(apSsid, apPass);
+            try { Thread.sleep(1500); } catch (Exception e) {}
+        }
+
         Thread ct = new Thread(new Runnable() { public void run() { ctrlServer(); } });
         ct.setDaemon(true);
         ct.start();
@@ -346,6 +361,65 @@ public class Agent {
             }
             p.waitFor();
         } catch (Exception e) {}
+    }
+
+    /**
+     * Turn this device into a Wi-Fi hotspot via internal framework AIDL (root).
+     * Android 10 has no `cmd wifi start-softap`, so we talk to IWifiManager /
+     * IConnectivityManager directly. Sets a known SSID/password so the Pad can join,
+     * then starts Wi-Fi tethering (gateway becomes 192.168.43.1). Fully best-effort;
+     * every step logs its own failure and the agent continues regardless.
+     */
+    static void startHotspot(String ssid, String pass) {
+        try { Runtime.getRuntime().exec(new String[]{"svc", "data", "enable"}); } catch (Throwable t) {}
+
+        // 1) set the SoftAP SSID/password so the Pad knows how to connect
+        try {
+            Object wb = Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class).invoke(null, "wifi");
+            Object iwifi = Class.forName("android.net.wifi.IWifiManager$Stub")
+                    .getMethod("asInterface", android.os.IBinder.class).invoke(null, wb);
+            android.net.wifi.WifiConfiguration c = new android.net.wifi.WifiConfiguration();
+            c.SSID = ssid;
+            c.preSharedKey = pass;
+            c.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
+            c.allowedAuthAlgorithms.set(android.net.wifi.WifiConfiguration.AuthAlgorithm.OPEN);
+            Class<?> iw = Class.forName("android.net.wifi.IWifiManager");
+            try {
+                iw.getMethod("setWifiApConfiguration", android.net.wifi.WifiConfiguration.class, String.class)
+                        .invoke(iwifi, c, "com.pad.control");
+            } catch (NoSuchMethodException e) {
+                iw.getMethod("setWifiApConfiguration", android.net.wifi.WifiConfiguration.class)
+                        .invoke(iwifi, c);
+            }
+            System.out.println("AP config set ssid=" + ssid);
+        } catch (Throwable t) {
+            System.out.println("setWifiApConfiguration fail: " + t);
+        }
+
+        // 2) start Wi-Fi tethering (TETHERING_WIFI = 0)
+        try {
+            Object cb = Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class).invoke(null, "connectivity");
+            Object icm = Class.forName("android.net.IConnectivityManager$Stub")
+                    .getMethod("asInterface", android.os.IBinder.class).invoke(null, cb);
+            android.os.ResultReceiver rr = new android.os.ResultReceiver(null) {
+                protected void onReceiveResult(int code, android.os.Bundle data) {
+                    System.out.println("tether result=" + code);
+                }
+            };
+            Class<?> ic = Class.forName("android.net.IConnectivityManager");
+            try {
+                ic.getMethod("startTethering", int.class, android.os.ResultReceiver.class, boolean.class, String.class)
+                        .invoke(icm, 0, rr, false, "com.pad.control");
+            } catch (NoSuchMethodException e) {
+                ic.getMethod("startTethering", int.class, android.os.ResultReceiver.class, boolean.class, String.class, String.class)
+                        .invoke(icm, 0, rr, false, "com.pad.control", null);
+            }
+            System.out.println("startTethering invoked");
+        } catch (Throwable t) {
+            System.out.println("startTethering fail: " + t);
+        }
     }
 
     static String firstIp() {
