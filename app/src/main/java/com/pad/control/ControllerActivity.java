@@ -125,18 +125,48 @@ public class ControllerActivity extends Activity {
         topBar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
         navBar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
         exitFsBtn.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
-        View d = getWindow().getDecorView();
-        if (fullscreen) {
-            d.setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                  | View.SYSTEM_UI_FLAG_FULLSCREEN
-                  | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                  | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                  | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                  | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        applyFullscreen(fullscreen);
+    }
+
+    private void applyFullscreen(boolean on) {
+        android.view.Window w = getWindow();
+        try {
+            if (on) {
+                if (getActionBar() != null) getActionBar().hide();
+            } else {
+                if (getActionBar() != null) getActionBar().show();
+            }
+        } catch (Throwable t) {}
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(!on);
+            android.view.WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                if (on) {
+                    c.hide(android.view.WindowInsets.Type.systemBars());
+                    c.setSystemBarsBehavior(
+                            android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                } else {
+                    c.show(android.view.WindowInsets.Type.systemBars());
+                }
+            }
         } else {
-            d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            View d = w.getDecorView();
+            d.setSystemUiVisibility(on
+                    ? (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                     | View.SYSTEM_UI_FLAG_FULLSCREEN
+                     | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                     | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                     | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+                    : View.SYSTEM_UI_FLAG_VISIBLE);
         }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && fullscreen) applyFullscreen(true); // keep bars hidden after focus returns
     }
 
     private View.OnClickListener keyClick(final int code) {
