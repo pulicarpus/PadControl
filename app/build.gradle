@@ -1,0 +1,30 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.pad.control'
+    compileSdk 33
+
+    defaultConfig {
+        applicationId "com.pad.control"
+        minSdk 24
+        targetSdk 33
+        versionCode 1
+        versionName "1.0"
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    // We use only framework classes (no AndroidX), so no dependencies needed.
+    lint {
+        abortOnError false
+    }
+}

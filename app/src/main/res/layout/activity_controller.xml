@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#111111">
+
+    <LinearLayout
+        android:orientation="horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:padding="6dp">
+
+        <EditText
+            android:id="@+id/ip"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:hint="IP Redmi Note 7 (mis. 192.168.1.50)"
+            android:textColor="#ffffff"
+            android:textColorHint="#888888"
+            android:inputType="text" />
+
+        <Button
+            android:id="@+id/connect"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Connect" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:orientation="horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:padding="4dp">
+        <Button android:id="@+id/back"   android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Back" />
+        <Button android:id="@+id/home"   android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Home" />
+        <Button android:id="@+id/recent" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Recent" />
+        <Button android:id="@+id/power"  android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Power" />
+    </LinearLayout>
+
+    <ImageView
+        android:id="@+id/screen"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="#000000" />
+
+</LinearLayout>
