@@ -28,6 +28,8 @@ public class ControllerActivity extends Activity {
     private volatile String base;        // http://ip:1717
     private volatile boolean streaming = false;
     private Thread frameThread;
+    private volatile int devW = 0, devH = 0;   // real device resolution
+    private volatile Bitmap lastBmp;           // last frame (scaled)
 
     // gesture state (in device pixel coords)
     private int downX, downY;
@@ -80,7 +82,13 @@ public class ControllerActivity extends Activity {
         float[] pts = {vx, vy};
         Matrix inv = new Matrix();
         screen.getImageMatrix().invert(inv);
-        inv.mapPoints(pts);
+        inv.mapPoints(pts);                 // -> coords in the (scaled) bitmap space
+        Bitmap b = lastBmp;
+        if (b != null && devW > 0 && b.getWidth() > 0) {
+            float sx = (float) devW / b.getWidth();
+            float sy = (float) devH / b.getHeight();
+            return new int[]{(int) (pts[0] * sx), (int) (pts[1] * sy)};
+        }
         return new int[]{(int) pts[0], (int) pts[1]};
     }
 
@@ -88,6 +96,20 @@ public class ControllerActivity extends Activity {
         if (ip.isEmpty()) { toast("Isi IP dulu"); return; }
         base = "http://" + ip + ":1717";
         streaming = true;
+        // fetch real device resolution for correct touch mapping
+        new Thread(new Runnable() { public void run() {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(base + "/info").openConnection();
+                c.setConnectTimeout(3000); c.setReadTimeout(3000);
+                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream()));
+                String line = r.readLine(); r.close(); c.disconnect();
+                if (line != null && line.contains(",")) {
+                    String[] wh = line.trim().split(",");
+                    devW = Integer.parseInt(wh[0].trim());
+                    devH = Integer.parseInt(wh[1].trim());
+                }
+            } catch (Exception e) {}
+        }}).start();
         if (frameThread == null) {
             frameThread = new Thread(new Runnable() { public void run() { loop(); } });
             frameThread.start();
@@ -99,7 +121,7 @@ public class ControllerActivity extends Activity {
         while (streaming) {
             try {
                 final Bitmap bmp = fetchBitmap(base + "/cap?t=" + System.currentTimeMillis());
-                if (bmp != null) runOnUiThread(new Runnable() { public void run() { screen.setImageBitmap(bmp); } });
+                if (bmp != null) { lastBmp = bmp; runOnUiThread(new Runnable() { public void run() { screen.setImageBitmap(bmp); } }); }
             } catch (Exception e) {
                 try { Thread.sleep(400); } catch (Exception ex) {}
             }

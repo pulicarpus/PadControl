@@ -100,7 +100,7 @@ public class Agent {
             if (path.equals("/")) {
                 sendText(out, 200, "text/html; charset=utf-8", HTML.replace("__W__", "" + W).replace("__H__", "" + H));
             } else if (path.equals("/cap")) {
-                sendBytes(out, 200, "image/png", screencap());
+                sendBytes(out, 200, "image/jpeg", screencap());
             } else if (path.equals("/tap")) {
                 tap(pi(p, "x"), pi(p, "y")); sendText(out, 200, "text/plain", "ok");
             } else if (path.equals("/swipe")) {
@@ -120,6 +120,9 @@ public class Agent {
         s.close();
     }
 
+    static int TARGET_W = 540;   // downscale width
+    static int JPEG_Q = 50;      // jpeg quality
+
     static byte[] screencap() throws Exception {
         Process p = Runtime.getRuntime().exec(new String[]{"screencap", "-p"});
         ByteArrayOutputStream bos = new ByteArrayOutputStream(1 << 20);
@@ -127,7 +130,21 @@ public class Agent {
         byte[] buf = new byte[65536]; int n;
         while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
         p.waitFor();
-        return bos.toByteArray();
+        byte[] png = bos.toByteArray();
+        try {
+            android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+            if (bmp == null) return png;
+            int tw = TARGET_W;
+            int th = (int) ((long) bmp.getHeight() * tw / bmp.getWidth());
+            android.graphics.Bitmap scaled = android.graphics.Bitmap.createScaledBitmap(bmp, tw, th, true);
+            ByteArrayOutputStream j = new ByteArrayOutputStream();
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, JPEG_Q, j);
+            bmp.recycle();
+            if (scaled != bmp) scaled.recycle();
+            return j.toByteArray();
+        } catch (Throwable t) {
+            return png; // fallback: raw PNG
+        }
     }
 
     static void inject(InputEvent ev) {
