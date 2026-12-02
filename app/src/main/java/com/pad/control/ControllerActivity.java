@@ -151,8 +151,10 @@ public class ControllerActivity extends Activity {
     }
 
     private void decode(InputStream in, Surface surf) throws Exception {
-        MediaCodec codec = MediaCodec.createDecoderByType("video/avc");
+        final MediaCodec codec = MediaCodec.createDecoderByType("video/avc");
         MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", vidW, vidH);
+        // 1 MB input buffers so a large I-frame never overflows (was causing drop+reconnect)
+        fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1 << 20);
         // low-latency decode: don't buffer/reorder frames, run at realtime priority
         try { fmt.setInteger(MediaFormat.KEY_PRIORITY, 0); } catch (Throwable t) {}
         try { fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, 240); } catch (Throwable t) {}
@@ -161,34 +163,44 @@ public class ControllerActivity extends Activity {
         }
         codec.configure(fmt, surf, null, 0);
         codec.start();
-        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+
+        // Dedicated render thread: present each frame the instant it's decoded,
+        // instead of waiting for the next NAL to arrive (removes ~1 frame of lag).
+        final boolean[] alive = { true };
+        Thread drainer = new Thread(new Runnable() { public void run() {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            while (alive[0] && running) {
+                try {
+                    int oi = codec.dequeueOutputBuffer(info, 15000);
+                    if (oi >= 0) codec.releaseOutputBuffer(oi, true);
+                } catch (Throwable t) { break; }
+            }
+        }});
+        drainer.start();
+
         NalReader nr = new NalReader(in);
         long pts = 0;
         byte[] nal;
         try {
             while (running && (nal = nr.next()) != null) {
                 int ii = -1;
-                while (running && (ii = codec.dequeueInputBuffer(10000)) < 0) {
-                    drain(codec, info);
-                }
+                while (running && (ii = codec.dequeueInputBuffer(15000)) < 0) { /* drainer frees buffers */ }
                 if (!running || ii < 0) break;
                 ByteBuffer ib = codec.getInputBuffer(ii);
+                if (ib == null || nal.length > ib.capacity()) {
+                    codec.queueInputBuffer(ii, 0, 0, pts, 0); // return the buffer, skip this NAL
+                    continue;
+                }
                 ib.clear();
                 ib.put(nal);
                 codec.queueInputBuffer(ii, 0, nal.length, pts, 0);
-                pts += 33333;
-                drain(codec, info);
+                pts += 16666;
             }
         } finally {
+            alive[0] = false;
+            try { drainer.join(300); } catch (Exception e) {}
             try { codec.stop(); } catch (Exception e) {}
             try { codec.release(); } catch (Exception e) {}
-        }
-    }
-
-    private void drain(MediaCodec codec, MediaCodec.BufferInfo info) {
-        int oi;
-        while ((oi = codec.dequeueOutputBuffer(info, 0)) >= 0) {
-            codec.releaseOutputBuffer(oi, true);  // render to surface
         }
     }
 

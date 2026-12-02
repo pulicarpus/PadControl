@@ -140,6 +140,12 @@ public class Agent {
             f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
             f.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100000); // 100ms heartbeat
             try { f.setInteger(MediaFormat.KEY_PRIORITY, 0); } catch (Throwable t) {}
+            try { f.setInteger(MediaFormat.KEY_LATENCY, 1); } catch (Throwable t) {}          // min encode latency (API23)
+            try { f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0); } catch (Throwable t) {}
+            try { f.setInteger("max-bframes", 0); } catch (Throwable t) {}                    // vendor alias
+            try { f.setInteger(MediaFormat.KEY_OPERATING_RATE, 120); } catch (Throwable t) {}
+            try { f.setInteger(MediaFormat.KEY_BITRATE_MODE,
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR); } catch (Throwable t) {}
             if (Build.VERSION.SDK_INT >= 30) {
                 try { f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1); } catch (Throwable t) {}
             }
