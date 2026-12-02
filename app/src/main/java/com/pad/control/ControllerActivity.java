@@ -85,6 +85,9 @@ public class ControllerActivity extends Activity {
         ((Button) findViewById(R.id.full)).setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { toggleFullscreen(); }
         });
+        ((Button) findViewById(R.id.mode)).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showModeDialog(); }
+        });
 
         topBar = findViewById(R.id.topBar);
         navBar = findViewById(R.id.navBar);
@@ -106,6 +109,26 @@ public class ControllerActivity extends Activity {
         video.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent e) { return onVideoTouch(v, e); }
         });
+    }
+
+    private void showModeDialog() {
+        if (ctrlOut == null) { toast("Connect dulu sebelum ganti mode"); return; }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Ganti mode RN7 (RN7 akan reboot ~1 menit)")
+                .setItems(new CharSequence[]{
+                        "WiFi Hotspot  →  192.168.43.1",
+                        "USB / OTG  →  192.168.42.1" },
+                        new android.content.DialogInterface.OnClickListener() {
+                            public void onClick(android.content.DialogInterface d, int which) {
+                                final boolean toUsb = (which == 1);
+                                sendCtrl("mode " + (toUsb ? "usb" : "hotspot"));
+                                ipField.setText(toUsb ? "192.168.42.1" : "192.168.43.1");
+                                toast(toUsb
+                                        ? "Ke mode USB. Tunggu reboot, colok OTG, lalu CONNECT 192.168.42.1"
+                                        : "Ke mode Hotspot. Tunggu reboot, sambung WiFi 'Redmi Note 7', lalu CONNECT 192.168.43.1");
+                            }
+                        })
+                .show();
     }
 
     private void openWifiPanel() {

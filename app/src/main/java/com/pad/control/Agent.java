@@ -330,6 +330,8 @@ public class Agent {
                         swipe(pi(a, 1), pi(a, 2), pi(a, 3), pi(a, 4), a.length >= 6 ? pi(a, 5) : 120);
                     } else if (a[0].equals("key") && a.length >= 2) {
                         key(pi(a, 1));
+                    } else if (a[0].equals("mode") && a.length >= 2) {
+                        setMode(a[1]);
                     }
                 } catch (Throwable t) {}
             }
@@ -340,6 +342,19 @@ public class Agent {
     }
 
     static int pi(String[] a, int i) { try { return Integer.parseInt(a[i]); } catch (Exception e) { return 0; } }
+
+    /** Switch boot mode (usb/hotspot) from the Pad: write the flag and reboot. */
+    static void setMode(String m) {
+        if (!"usb".equals(m) && !"hotspot".equals(m)) return;
+        System.out.println("switching mode -> " + m + " (reboot)");
+        try {
+            java.io.FileWriter fw = new java.io.FileWriter("/data/local/tmp/pcmode");
+            fw.write(m);
+            fw.close();
+        } catch (Throwable t) { System.out.println("write pcmode fail: " + t); }
+        try { Thread.sleep(500); } catch (Exception e) {}
+        try { Runtime.getRuntime().exec(new String[]{"reboot"}); } catch (Throwable t) {}
+    }
 
     // ------------------------------------------------------------- INJECTION
     static void inject(InputEvent ev) {
