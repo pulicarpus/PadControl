@@ -40,6 +40,7 @@ public class ControllerActivity extends Activity {
 
     private volatile String host;
     private volatile boolean running = false;
+    private volatile int gen = 0;   // supersedes older video loops on reconnect
 
     private volatile int devW = 1080, devH = 2340, vidW = 720, vidH = 1560;
 
@@ -84,10 +85,11 @@ public class ControllerActivity extends Activity {
     private void startAll() {
         if (host == null || host.isEmpty()) { toast("Isi IP dulu"); return; }
         running = false;
-        try { Thread.sleep(120); } catch (Exception e) {}
+        final int myGen = ++gen;      // any older videoLoop will see gen change and stop
+        try { Thread.sleep(150); } catch (Exception e) {}
         running = true;
         new Thread(new Runnable() { public void run() { ctrlConnect(); } }).start();
-        new Thread(new Runnable() { public void run() { videoLoop(); } }).start();
+        new Thread(new Runnable() { public void run() { videoLoop(myGen); } }).start();
         toast("Menyambung ke " + host);
     }
 
@@ -117,27 +119,33 @@ public class ControllerActivity extends Activity {
     }
 
     // --------------------------------------------------------------- VIDEO
-    private void videoLoop() {
-        while (running) {
+    private void videoLoop(int myGen) {
+        int fails = 0;
+        while (running && myGen == gen) {
             Socket s = null;
+            long t0 = System.currentTimeMillis();
+            boolean started = false;
             try {
                 s = new Socket();
                 s.connect(new InetSocketAddress(host, 1717), 4000);
                 s.setTcpNoDelay(true);
                 InputStream in = new BufferedInputStream(s.getInputStream(), 1 << 16);
-                String hdr = readLine(in);
-                parseHeader(hdr);
+                parseHeader(readLine(in));
                 final float ratio = (float) vidW / vidH;
                 runOnUiThread(new Runnable() { public void run() { video.setRatio(ratio); } });
                 Surface surf = awaitSurface();
-                if (surf == null) { closeQuiet(s); continue; }
-                decode(in, surf);
+                if (surf != null) { started = true; t0 = System.currentTimeMillis(); decode(in, surf); }
             } catch (Exception e) {
-                toast("Video: " + e.getMessage());
+                // drop and retry with backoff
             } finally {
                 closeQuiet(s);
             }
-            if (running) { try { Thread.sleep(600); } catch (Exception e) {} }
+            // a real session (>3s) resets backoff; fast failures grow it (cap ~3s)
+            if (started && System.currentTimeMillis() - t0 > 3000) fails = 0;
+            else if (fails < 20) fails++;
+            if (running && myGen == gen) {
+                try { Thread.sleep(Math.min(3000L, 400L + fails * 400L)); } catch (Exception e) {}
+            }
         }
     }
 

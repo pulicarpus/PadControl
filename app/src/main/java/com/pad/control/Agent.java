@@ -119,23 +119,36 @@ public class Agent {
         }
     }
 
+    // Only ONE video stream (one hardware encoder) may be alive at a time.
+    // A reconnect storm would otherwise spawn many encoders and exhaust the
+    // media server (CodecException -12). A new client closes the previous one
+    // and waits for its encoder to be fully released before creating its own.
+    static final Object VIDEO_LOCK = new Object();
+    static volatile Socket activeVideo;
+
     static void streamVideo(Socket s) {
-        try {
-            s.setTcpNoDelay(true);
-            OutputStream os = s.getOutputStream();
-            os.write(("VIDEO " + VW + " " + VH + " " + W + " " + H + "\n").getBytes("UTF-8"));
-            os.flush();
-            System.out.println("video client " + s.getInetAddress());
+        Socket prev = activeVideo;
+        activeVideo = s;
+        if (prev != null && prev != s) { try { prev.close(); } catch (Exception e) {} }
+        synchronized (VIDEO_LOCK) {
             try {
-                encoderStream(os, s);           // v3 low-latency path
-            } catch (SetupFailed sf) {
-                System.out.println("encoder setup failed, fallback screenrecord: " + sf.getCause());
-                screenrecordStream(os, s);      // v2 fallback (same socket, header already sent)
+                s.setTcpNoDelay(true);
+                OutputStream os = s.getOutputStream();
+                os.write(("VIDEO " + VW + " " + VH + " " + W + " " + H + "\n").getBytes("UTF-8"));
+                os.flush();
+                System.out.println("video client " + s.getInetAddress());
+                try {
+                    encoderStream(os, s);           // v3 low-latency path
+                } catch (SetupFailed sf) {
+                    System.out.println("encoder setup failed, fallback screenrecord: " + sf.getCause());
+                    screenrecordStream(os, s);      // v2 fallback (same socket, header already sent)
+                }
+            } catch (Exception e) {
+                // client gone / io error
+            } finally {
+                try { s.close(); } catch (Exception e) {}
+                try { Thread.sleep(250); } catch (Exception e) {} // let the media server free the codec
             }
-        } catch (Exception e) {
-            // client gone / io error
-        } finally {
-            try { s.close(); } catch (Exception e) {}
         }
     }
 
@@ -144,46 +157,51 @@ public class Agent {
         MediaCodec codec = null;
         IBinder display = null;
         Surface input = null;
-        try {
-            if (SC == null) throw new Exception("no SurfaceControl");
-            codec = MediaCodec.createEncoderByType("video/avc");
-            MediaFormat f = MediaFormat.createVideoFormat("video/avc", VW, VH);
-            f.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            f.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE);
-            f.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
-            f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
-            f.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100000); // 100ms heartbeat
-            try { f.setInteger(MediaFormat.KEY_PRIORITY, 0); } catch (Throwable t) {}
-            try { f.setInteger(MediaFormat.KEY_LATENCY, 1); } catch (Throwable t) {}          // min encode latency (API23)
-            try { f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0); } catch (Throwable t) {}
-            try { f.setInteger("max-bframes", 0); } catch (Throwable t) {}                    // vendor alias
-            try { f.setInteger(MediaFormat.KEY_OPERATING_RATE, 120); } catch (Throwable t) {}
-            try { f.setInteger(MediaFormat.KEY_BITRATE_MODE,
-                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR); } catch (Throwable t) {}
-            if (Build.VERSION.SDK_INT >= 30) {
-                try { f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1); } catch (Throwable t) {}
-            }
-            codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            input = codec.createInputSurface();
-
-            display = createDisplay("padcontrol", false);
-            openTransaction();
+        Throwable last = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                setDisplaySurface(display, input);
-                setDisplayProjection(display, 0, new Rect(0, 0, W, H), new Rect(0, 0, VW, VH));
-                setDisplayLayerStack(display, 0); // mirror the default display
-            } finally {
-                closeTransaction();
+                if (SC == null) throw new Exception("no SurfaceControl");
+                codec = MediaCodec.createEncoderByType("video/avc");
+                MediaFormat f = MediaFormat.createVideoFormat("video/avc", VW, VH);
+                f.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                f.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE);
+                f.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
+                f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
+                f.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100000); // 100ms heartbeat
+                try { f.setInteger(MediaFormat.KEY_PRIORITY, 0); } catch (Throwable t) {}
+                try { f.setInteger(MediaFormat.KEY_LATENCY, 1); } catch (Throwable t) {}          // min encode latency (API23)
+                try { f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0); } catch (Throwable t) {}
+                try { f.setInteger("max-bframes", 0); } catch (Throwable t) {}                    // vendor alias
+                try { f.setInteger(MediaFormat.KEY_OPERATING_RATE, 120); } catch (Throwable t) {}
+                try { f.setInteger(MediaFormat.KEY_BITRATE_MODE,
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR); } catch (Throwable t) {}
+                if (Build.VERSION.SDK_INT >= 30) {
+                    try { f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1); } catch (Throwable t) {}
+                }
+                codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                input = codec.createInputSurface();
+
+                display = createDisplay("padcontrol", false);
+                openTransaction();
+                try {
+                    setDisplaySurface(display, input);
+                    setDisplayProjection(display, 0, new Rect(0, 0, W, H), new Rect(0, 0, VW, VH));
+                    setDisplayLayerStack(display, 0); // mirror the default display
+                } finally {
+                    closeTransaction();
+                }
+                codec.start();
+                last = null;
+                break; // setup OK
+            } catch (Throwable setup) {
+                last = setup;
+                safeStop(codec); safeRelease(codec); safeDestroy(display); safeRelease(input);
+                codec = null; display = null; input = null;
+                try { Thread.sleep(400); } catch (Exception e) {} // let resources free, then retry once
             }
-            codec.start();
-        } catch (Throwable setup) {
-            safeStop(codec);
-            safeRelease(codec);
-            safeDestroy(display);
-            safeRelease(input);
-            throw new SetupFailed(setup);
         }
+        if (last != null) throw new SetupFailed(last);
 
         // ---- stream loop: IOException here = client disconnected ----
         try {
