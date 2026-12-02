@@ -304,7 +304,12 @@ public class Agent {
         }
     }
 
+    static volatile Socket activeCtrl; // keep only the latest control client (no unbounded threads)
+
     static void handleCtrl(Socket s) {
+        Socket prev = activeCtrl;
+        activeCtrl = s;
+        if (prev != null && prev != s) { try { prev.close(); } catch (Exception e) {} }
         try {
             s.setTcpNoDelay(true);
             BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream()));
@@ -333,6 +338,7 @@ public class Agent {
     // ------------------------------------------------------------- INJECTION
     static void inject(InputEvent ev) {
         try { injectMethod.invoke(inputManager, ev, 0); } catch (Exception e) {}
+        if (ev instanceof MotionEvent) { try { ((MotionEvent) ev).recycle(); } catch (Throwable t) {} }
     }
     static MotionEvent motion(long down, long when, int action, int x, int y) {
         MotionEvent ev = MotionEvent.obtain(down, when, action, (float) x, (float) y, 1f, 1f, 0, 1f, 1f, 0, 0);

@@ -405,12 +405,21 @@ public class ControllerActivity extends Activity {
             return -1;
         }
 
+        private static final int MAX_BUF = 4 << 20; // 4 MB cap
+
         private void fill() throws Exception {
             if (eof) return;
             if (size == buf.length) {
-                byte[] nb = new byte[buf.length * 2];
-                System.arraycopy(buf, 0, nb, 0, size);
-                buf = nb;
+                if (buf.length >= MAX_BUF) {
+                    // 4 MB with no start code => garbage stream; drop all but a small tail
+                    int keep = Math.min(3, size);
+                    System.arraycopy(buf, size - keep, buf, 0, keep);
+                    size = keep;
+                } else {
+                    byte[] nb = new byte[buf.length * 2];
+                    System.arraycopy(buf, 0, nb, 0, size);
+                    buf = nb;
+                }
             }
             int n = in.read(buf, size, buf.length - size);
             if (n < 0) { eof = true; return; }
