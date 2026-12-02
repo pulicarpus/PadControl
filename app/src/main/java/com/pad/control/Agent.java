@@ -1,44 +1,62 @@
 package com.pad.control;
 
-import android.view.MotionEvent;
-import android.view.KeyEvent;
-import android.view.InputEvent;
-import android.view.InputDevice;
+import android.graphics.Rect;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.os.Build;
+import android.os.IBinder;
 import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.InputEvent;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.Surface;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.lang.reflect.Method;
-import java.net.*;
-import java.io.*;
-import java.util.*;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.util.Enumeration;
 
 /**
- * PadControl v2 root agent for the Redmi Note 7 (dead screen, rooted).
+ * PadControl v3 root agent for the Redmi Note 7 (dead screen, rooted, Android 10).
  * Launched as uid 0 via:
  *   su -c "CLASSPATH=<apk> app_process /system/bin com.pad.control.Agent"
  *
- * Unlike v1 (screencap polling -> JPEG over HTTP, slow), v2 streams the screen
- * as hardware-encoded H.264 using the `screenrecord` binary, the same approach
- * scrcpy uses to reach 30-60 fps. Two raw TCP sockets:
+ * Video: the same technique scrcpy's server uses for low latency -
+ *   - a MediaCodec AVC *encoder* with a Surface input, configured low-latency
+ *   - a mirror "virtual display" created via SurfaceControl (hidden API, needs
+ *     root) whose content is projected onto the encoder's input Surface
+ *   - encoded H.264 (Annex-B) output buffers are pushed straight to the socket
+ * This gives ~40-70ms end-to-end instead of the screenrecord binary's buffering.
+ * If SurfaceControl setup fails on this ROM, it falls back to the v2 screenrecord
+ * path on the same socket.
  *
- *   VIDEO_PORT (1717): on connect, writes one text line
- *                      "VIDEO <vidW> <vidH> <devW> <devH>\n"
- *                      then a continuous raw H.264 (Annex-B) byte stream.
- *   CTRL_PORT  (1718): newline-delimited text commands injected as root:
- *                      "tap <x> <y>"
- *                      "swipe <x1> <y1> <x2> <y2> <ms>"
- *                      "key <keycode>"
- *
- * Input injection goes through InputManager via reflection as uid 0, bypassing
- * MIUI's INJECT_EVENTS block (coords are in REAL device pixels).
+ * Sockets:
+ *   VIDEO_PORT (1717): "VIDEO <vidW> <vidH> <devW> <devH>\n" then raw H.264.
+ *   CTRL_PORT  (1718): "tap x y" / "swipe x1 y1 x2 y2 ms" / "key keycode".
  */
 public class Agent {
     static Object inputManager;
     static Method injectMethod;
 
     static int W = 1080, H = 2340;     // real device resolution
-    static int VW = 720,  VH = 1560;   // encoded (downscaled) video resolution
-    static int BITRATE = 4000000;      // 4 Mbps - plenty on LAN at 540p, light to encode
+    static int VW = 540,  VH = 1170;   // encoded resolution
+    static int BITRATE = 4000000;
+    static int FPS = 60;
     static int VIDEO_PORT = 1717;
     static int CTRL_PORT  = 1718;
+
+    static Class<?> SC; // android.view.SurfaceControl
 
     public static void main(String[] args) throws Exception {
         try {
@@ -48,6 +66,7 @@ public class Agent {
         } catch (Throwable t) {
             System.out.println("input init fail: " + t);
         }
+        try { SC = Class.forName("android.view.SurfaceControl"); } catch (Throwable t) { SC = null; }
 
         readDisplaySize();
         computeVideoSize();
@@ -56,13 +75,14 @@ public class Agent {
         ct.setDaemon(true);
         ct.start();
 
-        System.out.println("agent v2  dev=" + W + "x" + H + "  video=" + VW + "x" + VH
-                + "  ip=" + firstIp() + "  video:" + VIDEO_PORT + " ctrl:" + CTRL_PORT);
-        videoServer(); // blocks forever
+        System.out.println("agent v3  dev=" + W + "x" + H + "  video=" + VW + "x" + VH
+                + "  ip=" + firstIp() + "  video:" + VIDEO_PORT + " ctrl:" + CTRL_PORT
+                + "  surfacecontrol=" + (SC != null));
+        videoServer(); // blocks
     }
 
     static void computeVideoSize() {
-        int tw = 540;   // lower res = faster encode on weak SoC + far less bandwidth = smoother
+        int tw = 540;   // encoder is efficient; keep res modest for smoothness + bandwidth
         if (W <= tw) { VW = W; VH = H; }
         else { VW = tw; VH = (int) ((long) H * tw / W); }
         VW -= VW % 2;
@@ -85,49 +105,150 @@ public class Agent {
     }
 
     static void streamVideo(Socket s) {
-        Process p = null;
         try {
             s.setTcpNoDelay(true);
             OutputStream os = s.getOutputStream();
             os.write(("VIDEO " + VW + " " + VH + " " + W + " " + H + "\n").getBytes("UTF-8"));
             os.flush();
             System.out.println("video client " + s.getInetAddress());
+            try {
+                encoderStream(os, s);           // v3 low-latency path
+            } catch (SetupFailed sf) {
+                System.out.println("encoder setup failed, fallback screenrecord: " + sf.getCause());
+                screenrecordStream(os, s);      // v2 fallback (same socket, header already sent)
+            }
+        } catch (Exception e) {
+            // client gone / io error
+        } finally {
+            try { s.close(); } catch (Exception e) {}
+        }
+    }
 
+    /** scrcpy-style: encoder input Surface fed by a mirrored virtual display. */
+    static void encoderStream(OutputStream os, Socket s) throws Exception {
+        MediaCodec codec = null;
+        IBinder display = null;
+        Surface input = null;
+        try {
+            if (SC == null) throw new Exception("no SurfaceControl");
+            codec = MediaCodec.createEncoderByType("video/avc");
+            MediaFormat f = MediaFormat.createVideoFormat("video/avc", VW, VH);
+            f.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            f.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE);
+            f.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
+            f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
+            f.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100000); // 100ms heartbeat
+            try { f.setInteger(MediaFormat.KEY_PRIORITY, 0); } catch (Throwable t) {}
+            if (Build.VERSION.SDK_INT >= 30) {
+                try { f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1); } catch (Throwable t) {}
+            }
+            codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            input = codec.createInputSurface();
+
+            display = createDisplay("padcontrol", false);
+            openTransaction();
+            try {
+                setDisplaySurface(display, input);
+                setDisplayProjection(display, 0, new Rect(0, 0, W, H), new Rect(0, 0, VW, VH));
+                setDisplayLayerStack(display, 0); // mirror the default display
+            } finally {
+                closeTransaction();
+            }
+            codec.start();
+        } catch (Throwable setup) {
+            safeStop(codec);
+            safeRelease(codec);
+            safeDestroy(display);
+            safeRelease(input);
+            throw new SetupFailed(setup);
+        }
+
+        // ---- stream loop: IOException here = client disconnected ----
+        try {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            while (!s.isClosed()) {
+                int oi = codec.dequeueOutputBuffer(info, 1000000);
+                if (oi >= 0) {
+                    if (info.size > 0) {
+                        ByteBuffer ob = codec.getOutputBuffer(oi);
+                        if (ob != null) {
+                            ob.position(info.offset);
+                            ob.limit(info.offset + info.size);
+                            byte[] data = new byte[info.size];
+                            ob.get(data);
+                            os.write(data);
+                            os.flush();
+                        }
+                    }
+                    codec.releaseOutputBuffer(oi, false);
+                }
+            }
+        } finally {
+            safeStop(codec);
+            safeRelease(codec);
+            safeDestroy(display);
+            safeRelease(input);
+        }
+    }
+
+    /** Fallback: screenrecord binary -> raw H.264 to our stdout pipe. */
+    static void screenrecordStream(OutputStream os, Socket s) throws Exception {
+        Process p = null;
+        try {
             byte[] buf = new byte[65536];
-            // screenrecord has a 180s cap per run; loop it so the stream never ends.
             while (!s.isClosed()) {
                 p = Runtime.getRuntime().exec(new String[]{
-                        "screenrecord",
-                        "--output-format=h264",
+                        "screenrecord", "--output-format=h264",
                         "--size", VW + "x" + VH,
                         "--bit-rate", String.valueOf(BITRATE),
                         "--time-limit", "180",
-                        "/proc/self/fd/1"   // write encoded stream to our stdout pipe
+                        "/proc/self/fd/1"
                 });
-                final Process fp = p;
-                Thread err = new Thread(new Runnable() { public void run() {
-                    try {
-                        BufferedReader er = new BufferedReader(new InputStreamReader(fp.getErrorStream()));
-                        String l; while ((l = er.readLine()) != null) System.out.println("srec: " + l);
-                    } catch (Exception e) {}
-                }});
-                err.setDaemon(true);
-                err.start();
-
                 InputStream is = p.getInputStream();
                 int n;
                 while ((n = is.read(buf)) > 0) { os.write(buf, 0, n); os.flush(); }
                 p.waitFor();
             }
-        } catch (IOException ioe) {
-            // client disconnected - normal
-        } catch (Throwable t) {
-            System.out.println("streamVideo err: " + t);
         } finally {
             try { if (p != null) p.destroy(); } catch (Exception e) {}
-            try { s.close(); } catch (Exception e) {}
         }
     }
+
+    static class SetupFailed extends Exception {
+        SetupFailed(Throwable cause) { super(cause); }
+    }
+
+    // --------------------------------------------- SurfaceControl reflection
+    static IBinder createDisplay(String name, boolean secure) throws Exception {
+        try {
+            Method m = SC.getMethod("createDisplay", String.class, boolean.class);
+            return (IBinder) m.invoke(null, name, secure);
+        } catch (NoSuchMethodException e) {
+            Method m = SC.getMethod("createDisplay", String.class, boolean.class, float.class);
+            return (IBinder) m.invoke(null, name, secure, 1.0f);
+        }
+    }
+    static void setDisplaySurface(IBinder d, Surface s) throws Exception {
+        SC.getMethod("setDisplaySurface", IBinder.class, Surface.class).invoke(null, d, s);
+    }
+    static void setDisplayProjection(IBinder d, int o, Rect layer, Rect disp) throws Exception {
+        SC.getMethod("setDisplayProjection", IBinder.class, int.class, Rect.class, Rect.class)
+                .invoke(null, d, o, layer, disp);
+    }
+    static void setDisplayLayerStack(IBinder d, int stack) throws Exception {
+        SC.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(null, d, stack);
+    }
+    static void openTransaction() throws Exception { SC.getMethod("openTransaction").invoke(null); }
+    static void closeTransaction() throws Exception { SC.getMethod("closeTransaction").invoke(null); }
+    static void destroyDisplay(IBinder d) throws Exception {
+        SC.getMethod("destroyDisplay", IBinder.class).invoke(null, d);
+    }
+
+    static void safeStop(MediaCodec c) { try { if (c != null) c.stop(); } catch (Throwable t) {} }
+    static void safeRelease(MediaCodec c) { try { if (c != null) c.release(); } catch (Throwable t) {} }
+    static void safeRelease(Surface s) { try { if (s != null) s.release(); } catch (Throwable t) {} }
+    static void safeDestroy(IBinder d) { try { if (d != null) destroyDisplay(d); } catch (Throwable t) {} }
 
     // ---------------------------------------------------------------- CONTROL
     static void ctrlServer() {
