@@ -126,6 +126,13 @@ public class ControllerActivity extends Activity {
         navBar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
         exitFsBtn.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
         applyFullscreen(fullscreen);
+        applyVideoRatio();   // fullscreen => stretch to fill (no black bars); else keep aspect
+    }
+
+    private void applyVideoRatio() {
+        runOnUiThread(new Runnable() { public void run() {
+            video.setRatio(fullscreen ? 0f : (vidH > 0 ? (float) vidW / vidH : 0f));
+        }});
     }
 
     private void applyFullscreen(boolean on) {
@@ -222,8 +229,7 @@ public class ControllerActivity extends Activity {
                 s.setTcpNoDelay(true);
                 InputStream in = new BufferedInputStream(s.getInputStream(), 1 << 16);
                 parseHeader(readLine(in));
-                final float ratio = (float) vidW / vidH;
-                runOnUiThread(new Runnable() { public void run() { video.setRatio(ratio); } });
+                applyVideoRatio();   // respects current fit/fill (fullscreen) choice
                 Surface surf = awaitSurface();
                 if (surf != null) { started = true; t0 = System.currentTimeMillis(); decode(in, surf); }
             } catch (Exception e) {
