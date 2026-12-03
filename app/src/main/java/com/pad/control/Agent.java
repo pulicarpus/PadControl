@@ -473,6 +473,8 @@ public class Agent {
      *  192.168.42.1. Leaves Wi-Fi untouched so RN7 stays a client on home Wi-Fi. */
     static void startUsbTethering() {
         try { Runtime.getRuntime().exec(new String[]{"svc", "data", "enable"}); } catch (Throwable t) {}
+
+        // (a) framework tethering: configures rndis0 with 192.168.42.1 + DHCP server
         try {
             Object cb = Class.forName("android.os.ServiceManager")
                     .getMethod("getService", String.class).invoke(null, "connectivity");
@@ -493,8 +495,33 @@ public class Agent {
             }
             System.out.println("startTethering(USB) invoked");
         } catch (Throwable t) {
-            System.out.println("startUsbTethering fail: " + t);
+            System.out.println("startTethering(USB) fail: " + t);
         }
+
+        // (b) force the USB gadget into RNDIS so the host (Pad) actually sees a
+        //     USB-ethernet device. Keep adb so we can still debug over USB.
+        runLogged(new String[]{"svc", "usb", "setFunctions", "rndis,adb"}, "setFunctions");
+
+        try { Thread.sleep(2500); } catch (Exception e) {}
+
+        // (c) make sure rndis0 has the gateway IP even if tethering didn't set it
+        runLogged(new String[]{"ifconfig", "rndis0", "192.168.42.1", "netmask", "255.255.255.0", "up"}, "ifconfig");
+        runLogged(new String[]{"sh", "-c",
+                "echo IFACES:; ip -4 addr show rndis0 2>/dev/null; ip -4 addr show usb0 2>/dev/null; getprop sys.usb.state"},
+                "usbif");
+    }
+
+    static void runLogged(String[] cmd, String tag) {
+        try {
+            Process p = Runtime.getRuntime().exec(cmd);
+            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            BufferedReader e = new BufferedReader(new InputStreamReader(p.getErrorStream()));
+            String l;
+            while ((l = r.readLine()) != null) System.out.println(tag + ": " + l);
+            while ((l = e.readLine()) != null) System.out.println(tag + "!: " + l);
+            p.waitFor();
+            System.out.println(tag + " rc=" + p.exitValue());
+        } catch (Throwable t) { System.out.println(tag + " fail: " + t); }
     }
 
     static final int DISCOVERY_PORT = 1719;
