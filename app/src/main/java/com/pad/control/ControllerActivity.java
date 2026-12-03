@@ -88,6 +88,9 @@ public class ControllerActivity extends Activity {
         ((Button) findViewById(R.id.mode)).setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { showModeDialog(); }
         });
+        ((Button) findViewById(R.id.find)).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { findAndConnect(); }
+        });
 
         topBar = findViewById(R.id.topBar);
         navBar = findViewById(R.id.navBar);
@@ -109,6 +112,36 @@ public class ControllerActivity extends Activity {
         video.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent e) { return onVideoTouch(v, e); }
         });
+    }
+
+    private void findAndConnect() {
+        toast("Mencari RN7 di jaringan...");
+        new Thread(new Runnable() { public void run() {
+            java.net.DatagramSocket ds = null;
+            try {
+                ds = new java.net.DatagramSocket(1719);
+                ds.setSoTimeout(6000);
+                byte[] buf = new byte[128];
+                java.net.DatagramPacket p = new java.net.DatagramPacket(buf, buf.length);
+                ds.receive(p);
+                String payload = new String(p.getData(), 0, p.getLength(), "UTF-8");
+                if (payload.startsWith("SCREENCTRL")) {
+                    final String ip = p.getAddress().getHostAddress();
+                    runOnUiThread(new Runnable() { public void run() {
+                        ipField.setText(ip);
+                        host = ip;
+                        toast("RN7 ketemu: " + ip);
+                        startAll();
+                    }});
+                } else {
+                    toast("Sinyal tidak dikenali");
+                }
+            } catch (Exception e) {
+                toast("RN7 tidak ditemukan (pastikan 1 jaringan)");
+            } finally {
+                if (ds != null) try { ds.close(); } catch (Exception e) {}
+            }
+        }}).start();
     }
 
     private void showModeDialog() {

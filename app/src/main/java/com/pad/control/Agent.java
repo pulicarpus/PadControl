@@ -96,6 +96,8 @@ public class Agent {
         ct.setDaemon(true);
         ct.start();
 
+        startBroadcaster(); // UDP beacon so the Pad can auto-find RN7 at any IP
+
         System.out.println("agent v3  dev=" + W + "x" + H + "  video=" + VW + "x" + VH
                 + "  ip=" + firstIp() + "  video:" + VIDEO_PORT + " ctrl:" + CTRL_PORT
                 + "  surfacecontrol=" + (SC != null));
@@ -493,6 +495,28 @@ public class Agent {
         } catch (Throwable t) {
             System.out.println("startUsbTethering fail: " + t);
         }
+    }
+
+    static final int DISCOVERY_PORT = 1719;
+
+    /** Broadcast a small UDP beacon every 2s so the Pad can discover RN7 at any IP. */
+    static void startBroadcaster() {
+        Thread t = new Thread(new Runnable() { public void run() {
+            try {
+                java.net.DatagramSocket ds = new java.net.DatagramSocket();
+                ds.setBroadcast(true);
+                InetAddress bc = InetAddress.getByName("255.255.255.255");
+                while (true) {
+                    try {
+                        byte[] msg = ("SCREENCTRL " + firstIp()).getBytes("UTF-8");
+                        ds.send(new java.net.DatagramPacket(msg, msg.length, bc, DISCOVERY_PORT));
+                    } catch (Exception e) {}
+                    try { Thread.sleep(2000); } catch (Exception e) {}
+                }
+            } catch (Throwable e) { System.out.println("broadcaster err: " + e); }
+        }});
+        t.setDaemon(true);
+        t.start();
     }
 
     static String firstIp() {
