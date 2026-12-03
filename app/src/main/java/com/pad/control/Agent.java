@@ -323,6 +323,7 @@ public class Agent {
             BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream()));
             String line;
             while ((line = r.readLine()) != null) {
+                if (line.startsWith("text ")) { typeText(line.substring(5)); continue; }
                 String[] a = line.trim().split("\\s+");
                 if (a.length == 0 || a[0].length() == 0) continue;
                 try {
@@ -391,6 +392,20 @@ public class Agent {
         long now = SystemClock.uptimeMillis();
         inject(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0));
         inject(new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0));
+    }
+    /** Type a string: map to key events (works as root); fall back to `input text` for unicode. */
+    static void typeText(String s) {
+        if (s == null || s.length() == 0) return;
+        try {
+            android.view.KeyCharacterMap kcm =
+                    android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD);
+            KeyEvent[] evs = kcm.getEvents(s.toCharArray());
+            if (evs != null && evs.length > 0) {
+                for (KeyEvent e : evs) inject(e);
+                return;
+            }
+        } catch (Throwable t) {}
+        try { Runtime.getRuntime().exec(new String[]{"input", "text", s.replace(" ", "%s")}); } catch (Throwable t) {}
     }
 
     // -------------------------------------------------------------- HELPERS

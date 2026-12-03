@@ -58,6 +58,7 @@
         <Button android:id="@+id/home"   android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Home" />
         <Button android:id="@+id/recent" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Recent" />
         <Button android:id="@+id/power"  android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Power" />
+        <Button android:id="@+id/type"   android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Ketik" />
         <Button android:id="@+id/full"   android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Full" />
     </LinearLayout>
 

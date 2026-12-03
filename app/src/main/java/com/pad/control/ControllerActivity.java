@@ -91,6 +91,9 @@ public class ControllerActivity extends Activity {
         ((Button) findViewById(R.id.find)).setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { findAndConnect(); }
         });
+        ((Button) findViewById(R.id.type)).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showTypeDialog(); }
+        });
 
         topBar = findViewById(R.id.topBar);
         navBar = findViewById(R.id.navBar);
@@ -112,6 +115,37 @@ public class ControllerActivity extends Activity {
         video.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent e) { return onVideoTouch(v, e); }
         });
+    }
+
+    private void showTypeDialog() {
+        if (ctrlOut == null) { toast("Connect dulu"); return; }
+        final EditText et = new EditText(this);
+        et.setHint("Ketik teks untuk RN7...");
+        et.setSingleLine(true);
+        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
+                .setTitle("Ketik ke RN7")
+                .setView(et)
+                .setPositiveButton("Kirim", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        String s = et.getText().toString().replace("\n", " ");
+                        if (s.length() > 0) sendCtrlLines("text " + s);
+                    }
+                })
+                .setNeutralButton("Kirim+Enter", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        String s = et.getText().toString().replace("\n", " ");
+                        if (s.length() > 0) sendCtrlLines("text " + s, "key 66");
+                        else sendCtrlLines("key 66");
+                    }
+                })
+                .setNegativeButton("Batal", null)
+                .create();
+        // auto-show the soft keyboard
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setSoftInputMode(
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        dlg.show();
     }
 
     private void findAndConnect() {
@@ -263,11 +297,19 @@ public class ControllerActivity extends Activity {
     }
 
     private void sendCtrl(final String line) {
+        sendCtrlLines(line);
+    }
+
+    // send one or more commands in order on a single connection (keeps ordering)
+    private void sendCtrlLines(final String... lines) {
         new Thread(new Runnable() { public void run() {
             OutputStream o = ctrlOut;
             if (o == null) return;
             try {
-                synchronized (o) { o.write((line + "\n").getBytes()); o.flush(); }
+                synchronized (o) {
+                    for (String l : lines) o.write((l + "\n").getBytes());
+                    o.flush();
+                }
             } catch (Exception e) {}
         }}).start();
     }
